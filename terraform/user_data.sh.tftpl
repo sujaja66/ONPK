@@ -1,0 +1,45 @@
+#!/bin/bash
+# Runs ONCE, as root, on the first boot of the EC2 instance (cloud-init).
+# Progress and errors: sudo tail -f /var/log/cloud-init-output.log
+# Terraform fills in: repo_url, repo_branch, node_port, helm_version.
+set -euxo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+# 1) Docker (the minikube driver), git, curl
+apt-get update
+apt-get install -y docker.io git curl ca-certificates conntrack
+systemctl enable --now docker
+usermod -aG docker ubuntu
+
+# 2) kubectl, latest stable version
+KUBECTL_VERSION="$(curl -fsSL https://dl.k8s.io/release/stable.txt)"
+curl -fsSLo /usr/local/bin/kubectl "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl"
+chmod 0755 /usr/local/bin/kubectl
+
+# 3) minikube
+curl -fsSLo /usr/local/bin/minikube https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64
+chmod 0755 /usr/local/bin/minikube
+
+# 4) Helm, fixed version
+curl -fsSL "https://get.helm.sh/helm-v${helm_version}-linux-amd64.tar.gz" | tar -xz -C /tmp
+install -m 0755 /tmp/linux-amd64/helm /usr/local/bin/helm
+
+# 5) minikube + application, as the normal "ubuntu" user
+#    (the docker driver refuses to run as root).
+#    --ports publishes the NodePort on the instance's own network interface,
+#    otherwise it would only exist inside the minikube container.
+sudo -iu ubuntu bash <<'EOF'
+set -euxo pipefail
+minikube start --driver=docker --cpus=2 --memory=3072 --ports=${node_port}:${node_port}
+
+git clone --depth 1 --branch "${repo_branch}" "${repo_url}" "$HOME/app"
+cd "$HOME/app"
+
+helm upgrade --install tasklist-mongodb charts/mongodb --wait --timeout 10m
+helm upgrade --install tasklist-backend charts/backend --wait --timeout 10m
+helm upgrade --install tasklist-frontend charts/frontend -f charts/frontend/values-ec2.yaml --wait --timeout 10m
+
+kubectl get pods,svc -o wide
+EOF
+
+echo "TASKLIST READY on port ${node_port}"
