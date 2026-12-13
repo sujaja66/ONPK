@@ -1,0 +1,43 @@
+# Bonus: GitOps with Flux. Applied once per cluster:
+#   kubectl apply -f gitops/flux-system/
+# From then on the cluster follows git: Flux polls the repository and applies gitops/apps/.
+# Nobody (no person, no pipeline) runs "helm upgrade" against this namespace.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: tasklist
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: gitops
+spec:
+  # Public repository over HTTPS: Flux only reads, so it needs no credentials.
+  url: https://github.com/sujaja66/ONPK.git
+  ref:
+    branch: main
+  interval: 1m
+  # Only the charts and the GitOps manifests matter to Flux; a change elsewhere
+  # (README, Terraform) does not produce a new artifact.
+  ignore: |
+    /*
+    !/charts/
+    !/gitops/
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: tasklist
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: gitops
+spec:
+  sourceRef:
+    kind: GitRepository
+    name: tasklist
+  path: ./gitops/apps
+  interval: 5m
+  # Objects removed from git are removed from the cluster too.
+  prune: true
+  wait: true
+  timeout: 10m

@@ -1,0 +1,37 @@
+# Bonus: the pipeline creates the semantic version from the Git tag by itself.
+# "git tag v1.2.3 && git push --tags"  ->  version 1.2.3  (image tag and APP_VERSION).
+# Nobody edits a version number in a file before a release any more.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: semver-from-tag
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+spec:
+  description: Turns a Git tag (refs/tags/v1.2.3 or v1.2.3) into a semantic version (1.2.3) and rejects anything that is not semver.
+  params:
+    - name: git-ref
+      type: string
+      description: The pushed tag, as GitHub sends it (refs/tags/v1.2.3) or short (v1.2.3)
+  results:
+    - name: version
+      description: Semantic version without the leading v, e.g. 1.2.3
+  steps:
+    - name: parse
+      image: docker.io/library/alpine:3.22
+      env:
+        - name: GIT_REF
+          value: $(params.git-ref)
+      script: |
+        #!/bin/sh
+        set -eu
+        TAG="${GIT_REF#refs/tags/}"
+        VERSION="${TAG#v}"
+        # Official semver regex (semver.org), without build metadata: "+" is not allowed in image tags.
+        if ! printf '%s' "$VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
+          echo "ERROR: '$GIT_REF' is not a semantic version tag like v1.2.3" >&2
+          exit 1
+        fi
+        echo "Git ref $GIT_REF -> version $VERSION"
+        printf '%s' "$VERSION" > "$(results.version.path)"

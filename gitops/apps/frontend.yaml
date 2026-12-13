@@ -1,0 +1,29 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: tasklist-frontend
+  namespace: tasklist
+  labels:
+    app.kubernetes.io/part-of: tasklist
+spec:
+  interval: 10m
+  dependsOn:
+    - name: tasklist-backend
+  chart:
+    spec:
+      chart: ./charts/frontend
+      sourceRef:
+        kind: GitRepository
+        name: tasklist
+        namespace: flux-system
+      reconcileStrategy: Revision
+      # Same environment file as the Helm pipeline uses for local minikube.
+      valuesFiles:
+        - ./charts/frontend/values.yaml
+        - ./charts/frontend/values-minikube.yaml
+  values:
+    image:
+      repository: docker.io/sujaja/tasklist-frontend
+      # Written by the tasklist-gitops pipeline (task update-gitops). Do not edit by hand.
+      tag: "1.0.1"
+    appVersion: "1.0.1"

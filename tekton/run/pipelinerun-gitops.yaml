@@ -1,0 +1,42 @@
+# Manual run of the GitOps pipeline, for when the webhook is not connected.
+# The tag must already exist on GitHub:  git tag v1.0.2 && git push origin v1.0.2
+#   kubectl create -f tekton/run/pipelinerun-gitops.yaml
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: tasklist-gitops-run-
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+spec:
+  pipelineRef:
+    name: tasklist-gitops
+  taskRunTemplate:
+    serviceAccountName: tasklist-pipeline
+  timeouts:
+    pipeline: 30m
+  params:
+    - name: repo-url
+      value: https://github.com/sujaja66/ONPK.git
+    - name: git-ref
+      # CHANGE: the tag to release
+      value: v1.0.2
+    - name: git-ssh-url
+      value: git@github.com:sujaja66/ONPK.git
+  workspaces:
+    - name: source
+      volumeClaimTemplate:
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 1Gi
+    - name: dockerconfig
+      secret:
+        secretName: dockerhub-creds
+        items:
+          - key: .dockerconfigjson
+            path: config.json
+    - name: git-ssh
+      secret:
+        secretName: github-deploy-key

@@ -1,0 +1,112 @@
+# What a GitHub push event turns into.
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerBinding
+metadata:
+  name: tasklist-tag-push
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+spec:
+  params:
+    # refs/tags/v1.2.3: the semver-from-tag task turns it into 1.2.3
+    - name: git-ref
+      value: $(body.ref)
+    - name: repo-url
+      value: $(body.repository.clone_url)
+    - name: git-ssh-url
+      value: $(body.repository.ssh_url)
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata:
+  name: tasklist-gitops-run
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+spec:
+  params:
+    - name: git-ref
+    - name: repo-url
+    - name: git-ssh-url
+  resourcetemplates:
+    - apiVersion: tekton.dev/v1
+      kind: PipelineRun
+      metadata:
+        generateName: tasklist-gitops-run-
+        labels:
+          app.kubernetes.io/part-of: tasklist
+          app.kubernetes.io/component: ci-cd
+          tasklist/started-by: github-push
+      spec:
+        pipelineRef:
+          name: tasklist-gitops
+        taskRunTemplate:
+          serviceAccountName: tasklist-pipeline
+        timeouts:
+          pipeline: 30m
+        params:
+          - name: git-ref
+            value: $(tt.params.git-ref)
+          - name: repo-url
+            value: $(tt.params.repo-url)
+          - name: git-ssh-url
+            value: $(tt.params.git-ssh-url)
+        workspaces:
+          - name: source
+            volumeClaimTemplate:
+              spec:
+                accessModes: ["ReadWriteOnce"]
+                resources:
+                  requests:
+                    storage: 1Gi
+          - name: dockerconfig
+            secret:
+              secretName: dockerhub-creds
+              items:
+                - key: .dockerconfigjson
+                  path: config.json
+          - name: git-ssh
+            secret:
+              secretName: github-deploy-key
+---
+# The HTTP endpoint GitHub's webhook calls (Service el-tasklist-listener, port 8080).
+apiVersion: triggers.tekton.dev/v1beta1
+kind: EventListener
+metadata:
+  name: tasklist-listener
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+spec:
+  serviceAccountName: tasklist-triggers
+  triggers:
+    - name: release-tag-push
+      interceptors:
+        # 1) Only requests signed with the webhook secret (HMAC SHA-256) are accepted,
+        #    so nobody else can start the pipeline by sending a fake event.
+        - ref:
+            name: github
+            kind: ClusterInterceptor
+          params:
+            - name: secretRef
+              value:
+                secretName: github-webhook-secret
+                secretKey: secretToken
+            - name: eventTypes
+              value: ["push"]
+        # 2) Only a newly pushed release tag v*, only from this repository.
+        #    Pushes to main (including the pipeline's own GitOps commit) do not start
+        #    a run, so the pipeline cannot trigger itself in a loop.
+        - ref:
+            name: cel
+            kind: ClusterInterceptor
+          params:
+            - name: filter
+              value: >-
+                body.ref.startsWith('refs/tags/v') &&
+                !body.deleted &&
+                body.repository.full_name == 'sujaja66/ONPK'
+      bindings:
+        - ref: tasklist-tag-push
+      template:
+        ref: tasklist-gitops-run

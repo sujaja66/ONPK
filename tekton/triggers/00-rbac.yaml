@@ -1,0 +1,44 @@
+# Identity of the EventListener: it may read Triggers objects and create PipelineRuns.
+# Uses the ClusterRoles that ship with Tekton Triggers.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tasklist-triggers
+  namespace: default
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tasklist-triggers-eventlistener
+  namespace: default
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tekton-triggers-eventlistener-roles
+subjects:
+  - kind: ServiceAccount
+    name: tasklist-triggers
+    namespace: default
+---
+# Cluster-scoped part: reading ClusterInterceptors (the GitHub and CEL interceptors).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tasklist-triggers-eventlistener
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tekton-triggers-eventlistener-clusterroles
+subjects:
+  - kind: ServiceAccount
+    name: tasklist-triggers
+    namespace: default

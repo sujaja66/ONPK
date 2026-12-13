@@ -1,0 +1,103 @@
+# Bonus pipeline: release from a Git tag, deploy through GitOps.
+#
+#   version ──► fetch-source ──► build-backend  ──┐
+#                            └─► build-frontend ──┴─► update-gitops ··(git)··► Flux ──► cluster
+#
+# Started automatically by a pushed tag v* (tekton/triggers/), or by hand with
+# tekton/run/pipelinerun-gitops.yaml. The required Helm pipeline (40-pipeline.yaml) stays as it is.
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: tasklist-gitops
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+spec:
+  description: >-
+    CI: version from the Git tag, build and push both images with that tag.
+    CD: commit the new version to gitops/apps; Flux deploys it.
+  params:
+    - name: repo-url
+      type: string
+      description: HTTPS URL of the repository (to clone the sources)
+    - name: git-ref
+      type: string
+      description: The release tag, refs/tags/v1.2.3 or v1.2.3
+    - name: git-ssh-url
+      type: string
+      description: SSH URL of the same repository (to push the GitOps commit)
+    - name: image-registry
+      type: string
+      default: docker.io/sujaja
+  workspaces:
+    - name: source
+    - name: dockerconfig
+    - name: git-ssh
+  tasks:
+    - name: version
+      taskRef:
+        name: semver-from-tag
+      params:
+        - name: git-ref
+          value: $(params.git-ref)
+
+    - name: fetch-source
+      runAfter: ["version"]
+      taskRef:
+        name: git-clone
+      params:
+        - name: url
+          value: $(params.repo-url)
+        # Build exactly the tagged commit, not whatever main is now.
+        - name: revision
+          value: $(params.git-ref)
+      workspaces:
+        - name: output
+          workspace: source
+
+    - name: build-backend
+      runAfter: ["fetch-source"]
+      taskRef:
+        name: kaniko-build-push
+      params:
+        - name: image
+          value: $(params.image-registry)/tasklist-backend
+        - name: tag
+          value: $(tasks.version.results.version)
+        - name: context
+          value: backend
+      workspaces:
+        - name: source
+          workspace: source
+        - name: dockerconfig
+          workspace: dockerconfig
+
+    - name: build-frontend
+      runAfter: ["fetch-source"]
+      taskRef:
+        name: kaniko-build-push
+      params:
+        - name: image
+          value: $(params.image-registry)/tasklist-frontend
+        - name: tag
+          value: $(tasks.version.results.version)
+        - name: context
+          value: frontend
+      workspaces:
+        - name: source
+          workspace: source
+        - name: dockerconfig
+          workspace: dockerconfig
+
+    - name: update-gitops
+      runAfter: ["build-backend", "build-frontend"]
+      taskRef:
+        name: update-gitops
+      params:
+        - name: version
+          value: $(tasks.version.results.version)
+        - name: git-ssh-url
+          value: $(params.git-ssh-url)
+      workspaces:
+        - name: ssh
+          workspace: git-ssh

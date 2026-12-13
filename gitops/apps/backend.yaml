@@ -1,0 +1,25 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: tasklist-backend
+  namespace: tasklist
+  labels:
+    app.kubernetes.io/part-of: tasklist
+spec:
+  interval: 10m
+  dependsOn:
+    - name: tasklist-mongodb
+  chart:
+    spec:
+      chart: ./charts/backend
+      sourceRef:
+        kind: GitRepository
+        name: tasklist
+        namespace: flux-system
+      reconcileStrategy: Revision
+  values:
+    image:
+      repository: docker.io/sujaja/tasklist-backend
+      # Written by the tasklist-gitops pipeline (task update-gitops). Do not edit by hand.
+      tag: "1.0.1"
+    appVersion: "1.0.1"

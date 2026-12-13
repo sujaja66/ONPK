@@ -1,0 +1,66 @@
+# Bonus (GitOps): the CD part is a Git commit, not a "helm upgrade".
+# The task writes the new version into gitops/apps/*.yaml and pushes it to main.
+# Flux sees the new commit and rolls the cluster forward to it.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: update-gitops
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+spec:
+  description: Sets image.tag and appVersion in the GitOps HelmReleases and pushes the commit.
+  params:
+    - name: version
+      type: string
+      description: Version to roll out
+    - name: git-ssh-url
+      type: string
+      description: SSH URL of the repository, e.g. git@github.com:user/repo.git
+    - name: branch
+      type: string
+      default: main
+  workspaces:
+    - name: ssh
+      description: Secret with a write deploy key (id_ed25519) and known_hosts for github.com
+  steps:
+    - name: commit-and-push
+      image: docker.io/alpine/git:2.56.1
+      env:
+        - name: VERSION
+          value: $(params.version)
+        - name: GIT_URL
+          value: $(params.git-ssh-url)
+        - name: BRANCH
+          value: $(params.branch)
+      script: |
+        #!/bin/sh
+        set -eu
+        # ssh refuses keys readable by others, and Secret files are mounted read-only.
+        install -m 600 "$(workspaces.ssh.path)/id_ed25519" /tmp/id_ed25519
+        # known_hosts is pinned: the pipeline only ever talks to the real github.com.
+        export GIT_SSH_COMMAND="ssh -i /tmp/id_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=$(workspaces.ssh.path)/known_hosts -o StrictHostKeyChecking=yes"
+        git config --global user.name "tasklist-gitops pipeline"
+        git config --global user.email "tasklist-pipeline@tekton.local"
+
+        git clone -q --depth 1 --branch "$BRANCH" "$GIT_URL" /tmp/repo
+        cd /tmp/repo
+        sed -i -E "s/^( +tag: ).*/\1\"$VERSION\"/; s/^( +appVersion: ).*/\1\"$VERSION\"/" \
+          gitops/apps/backend.yaml gitops/apps/frontend.yaml
+        git --no-pager diff
+
+        if git diff --quiet; then
+          echo "gitops/apps already at $VERSION, nothing to commit"
+          exit 0
+        fi
+        git commit -q -am "Release $VERSION (tasklist-gitops pipeline)"
+        # Someone may have pushed meanwhile: rebase on top and try again.
+        for attempt in 1 2 3; do
+          if git push -q origin "HEAD:$BRANCH"; then
+            echo "Pushed release $VERSION to $BRANCH. Flux deploys it within about a minute."
+            exit 0
+          fi
+          git pull -q --rebase origin "$BRANCH"
+        done
+        echo "ERROR: could not push after 3 attempts" >&2
+        exit 1

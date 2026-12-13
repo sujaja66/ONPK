@@ -4,7 +4,11 @@ The TaskList application (frontend, backend, MongoDB) packaged as container imag
 deployed with Helm charts, built and delivered by a Tekton CI/CD pipeline, and
 running in AWS on infrastructure created with Terraform.
 
-<!-- TODO: put a screenshot of the running application here, showing the footer -->
+![TaskList running on the EC2 instance](docs/screenshots/app-on-ec2.png)
+
+*The application on EC2 (`http://<public_ip>:30080`). The footer shows the database
+connection, frontend (`web`) and backend (`api`) versions, and the backend pod that
+answered.*
 
 ## Architecture
 
@@ -62,16 +66,20 @@ docker push sujaja/tasklist-frontend:1.0.0
 | Not root (bonus) | `USER node` (uid 1000) |
 | Stops cleanly | `tini` as PID 1 forwards SIGTERM to Node.js: stop takes ~0.1 s instead of 10 s (30 s in Kubernetes) |
 
-**Bonus measurements** <!-- TODO: fill in your own numbers -->
+**Bonus measurements** (backend image, Docker 29, legacy builder, average of 3 runs)
 
 | Measurement | Result |
 |---|---|
-| 2nd build after a code change, dependencies copied before code | TODO s (`npm ci` taken from cache) |
-| 2nd build after a code change, `COPY . .` before `npm ci` | TODO s (`npm ci` runs again) |
-| Image size, `COPY . .` without `.dockerignore` (local `node_modules` present) | TODO MB |
-| Image size, `COPY . .` with `.dockerignore` | TODO MB |
+| Rebuild after a code change, `package*.json` + `npm ci` before `COPY server.js` (our Dockerfile) | **1.0 s**: `npm ci` layer taken from cache |
+| Rebuild after a code change, `COPY . .` before `npm ci` | **2.6 s**: `npm ci` runs again on every change |
+| Image size, `COPY . .` **without** `.dockerignore` (local `node_modules` present) | **223 MB** |
+| Image size, `COPY . .` **with** `.dockerignore` | **207 MB** (−16 MB) |
+| Our Dockerfile (explicit `COPY`, plus `tini`) | 208 MB |
+| Base image `node:20-alpine` | 192 MB |
 
-With the explicit `COPY` lines in our Dockerfiles, `.dockerignore` does not change the
+The backend has only two dependencies, so the time saved per build is small here (1.6 s),
+but it grows with the dependency tree: a real project with hundreds of packages saves
+minutes. With the explicit `COPY` lines in our Dockerfiles, `.dockerignore` does not change the
 image size; it keeps the build context small and stops local `node_modules` (built
 for another OS) from ever reaching the image.
 
@@ -135,7 +143,27 @@ report `databaseConnected: false`.
 - liveness and readiness probes
 - pods run as non-root with a read-only root filesystem and no Linux capabilities
 
-<!-- TODO: screenshot of the footer with two different backend instance names after scaling to 3 replicas -->
+### Verification
+
+All three charts deployed, then checked through the frontend and from inside the cluster:
+
+```console
+$ kubectl run lbtest --rm -i --restart=Never --image=curlimages/curl -- \
+    sh -c 'for i in 1 2 3 4; do curl -s http://tasklist-backend:8080/api/info; echo; done'
+{"version":"1.0.1","instance":"tasklist-backend-5f8b5b979f-z2vz2","databaseConnected":true}
+{"version":"1.0.1","instance":"tasklist-backend-5f8b5b979f-2qrp8","databaseConnected":true}
+{"version":"1.0.1","instance":"tasklist-backend-5f8b5b979f-z2vz2","databaseConnected":true}
+{"version":"1.0.1","instance":"tasklist-backend-5f8b5b979f-z2vz2","databaseConnected":true}
+```
+
+- the status line says *connected*; adding, completing and deleting a task works
+- `databaseConnected: true` survives `helm upgrade` (the password is kept, see above)
+- requests are spread over the backend replicas: the `instance` changes
+
+**Observation:** in the browser the footer may show the same backend pod for a while.
+Kubernetes Services balance per TCP **connection**, not per request, and the frontend
+reuses its keep-alive connection to the backend. New connections (as above, or after a
+frontend restart) land on different pods.
 
 ## 3. CI/CD (Tekton)
 
@@ -187,19 +215,51 @@ kubectl create -f tekton/run/pipelinerun.yaml
 - **Secrets:** the Docker Hub access token is only in the `dockerhub-creds` Secret, never
   in a pipeline file. The deploy script does not echo values.
 
-**Verification** <!-- TODO: screenshots -->
+**Verification** (local minikube, run `tasklist-ci-cd-run-87mhx`)
 
-1. Footer before the run: frontend `1.0.0`, backend `1.0.0`
-2. Small change, push, run the pipeline with version `1.0.1`
-3. After the run: footer shows `1.0.1` for both; Docker Hub has tag `1.0.1`
-4. During the rollout the instance name switches between old and new pods
+Before the run, version `1.0.0` was deployed by hand with Helm:
+
+```console
+$ curl -s localhost:18080/api/info      # kubectl port-forward svc/tasklist-frontend 18080:3000
+{"version":"1.0.0","instance":"tasklist-backend-7974d49ffc-46mq8","databaseConnected":true}
+```
+
+Pipeline run with `version: "1.0.1"`, all four tasks green in ~40 s:
+
+```console
+$ kubectl get taskruns -l tekton.dev/pipelineRun=tasklist-ci-cd-run-87mhx
+NAME                                      SUCCEEDED   REASON
+tasklist-ci-cd-run-87mhx-fetch-source     True        Succeeded
+tasklist-ci-cd-run-87mhx-build-backend    True        Succeeded
+tasklist-ci-cd-run-87mhx-build-frontend   True        Succeeded
+tasklist-ci-cd-run-87mhx-deploy           True        Succeeded
+```
+
+After the run, the new image tag is in the cluster and the app reports the new version.
+The pod name changed too (`…7974d49ffc…` → `…5f8b5b979f…`): new ReplicaSet, new pods.
+
+```console
+$ kubectl get deploy -o custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image
+NAME                IMAGE
+tasklist-backend    docker.io/sujaja/tasklist-backend:1.0.1
+tasklist-frontend   docker.io/sujaja/tasklist-frontend:1.0.1
+tasklist-mongodb    mongo:7
+
+$ curl -s localhost:18080/api/info
+{"version":"1.0.1","instance":"tasklist-backend-5f8b5b979f-2qrp8","databaseConnected":true}
+```
+
+**Lesson learned:** the first pipeline run failed in the deploy task with
+`Error: repo charts not found`. The pipeline clones the repository from GitHub, and the
+`charts/` folder had not been pushed yet. Build and deploy only see what is in git, not
+what is on the workstation.
 
 ## 4. Cloud (AWS, Terraform)
 
 Basic path: one EC2 instance with minikube.
 
 ```
-Internet ─► Internet Gateway ─► public subnet 10.0.1.0/24 ─► EC2 t3.medium (Ubuntu 24.04)
+Internet ─► Internet Gateway ─► public subnet 10.0.1.0/24 ─► EC2 m7i-flex.large (Ubuntu 24.04)
                                                                └─ minikube ─► NodePort 30080 ─► frontend
 Security Group: SSH 22 and TCP 30080, only from my public IP (/32)
 ```
@@ -209,7 +269,7 @@ Security Group: SSH 22 and TCP 30080, only from my public IP (/32)
 | VPC module (`terraform-aws-modules/vpc/aws`) | VPC 10.0.0.0/16, public subnet, Internet Gateway, route table; no NAT Gateway (not needed, costs money) |
 | `aws_security_group` + rules | only SSH and the app port, only from my IP, found automatically |
 | `aws_key_pair` | my public SSH key |
-| `aws_instance` | t3.medium (minikube needs 2 vCPU / 4 GB), 30 GB disk, IMDSv2 |
+| `aws_instance` | m7i-flex.large (2 vCPU / 8 GB), 30 GB disk, IMDSv2 – see *Instance type* below |
 | `user_data.sh.tftpl` | installs Docker, kubectl, minikube, Helm; starts minikube; deploys the charts. No manual step after `terraform apply` |
 
 ```bash
@@ -228,11 +288,39 @@ port on the instance interface (`minikube start --ports=30080:30080`).
 **Costs:** the EC2 instance is billed per hour. Run `terraform destroy` after the
 presentation and check in the console that no instance is left.
 
-<!-- TODO: screenshot of the app opened via the EC2 public IP -->
+### Instance type
+
+The assignment suggests `t3.medium`. The AWS account is on the new free plan, which
+only allows free-tier instance types, and the first `terraform apply` failed:
+
+```
+api error InvalidParameterCombination: The specified instance type is not eligible for Free Tier.
+```
+
+The free-tier types in `eu-central-1` were listed with
+`aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true`.
+Only two meet minikube's minimum of 2 vCPU and 4 GB: `c7i-flex.large` (4 GB) and
+`m7i-flex.large` (8 GB). minikube alone is started with 3 GB, so 4 GB would leave almost
+nothing for the OS and Docker; `m7i-flex.large` was chosen. It is the `instance_type`
+default and can be changed in `terraform.tfvars`.
+
+### Result
+
+![terraform apply output](docs/screenshots/terraform-apply.png)
+
+*`terraform apply` prints the public IP and the application URL (the allowed CIDR, my
+own IP address, is blurred).* A few minutes later `user_data` has installed the tools,
+started minikube and deployed the charts; the application is the one in the screenshot
+at the top of this README.
+
+**Lesson learned:** `user_data` runs only on the **first boot** of an instance. The first
+instance was created before the charts were pushed to GitHub, so its setup ended with
+`Error: repo charts not found`. Rebooting does not help; the fix was
+`terraform apply -replace=aws_instance.minikube`, which creates a fresh instance that
+runs the setup again.
 
 ## Bonus points done
 
-<!-- TODO: tick what you finished -->
 - [x] semver image tags, non-root container, `.dockerignore`
 - [x] `values.schema.json`, resource requests/limits, liveness/readiness probes
 - [x] Terraform `user_data`: instance ready with no manual step

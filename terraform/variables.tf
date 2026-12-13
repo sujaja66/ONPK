@@ -27,9 +27,9 @@ variable "repo_branch" {
 }
 
 variable "instance_type" {
-  description = "EC2 type. minikube needs at least 2 vCPU and 4 GB RAM (t3.medium)."
+  description = "EC2 type. minikube needs at least 2 vCPU and 4 GB RAM. m7i-flex.large (2 vCPU, 8 GB) is free-tier eligible; t3.medium is not."
   type        = string
-  default     = "t3.medium"
+  default     = "m7i-flex.large"
 }
 
 variable "root_volume_size" {
