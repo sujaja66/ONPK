@@ -1,0 +1,49 @@
+# Default values for the TaskList frontend.
+# Every value is described in README.md and checked by values.schema.json.
+
+# Number of frontend pods. 2 or more for high availability.
+replicaCount: 2
+
+image:
+  # Docker Hub repository of the frontend image.
+  repository: sujaja/tasklist-frontend
+  # Image tag. Always a concrete version, never "latest".
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+# Version shown in the page footer (APP_VERSION). Keep it equal to image.tag.
+appVersion: "1.0.0"
+
+# Where /api requests are forwarded (BACKEND_URL). It is the backend Service name.
+backendUrl: http://tasklist-backend:8080
+
+# Port the application listens on inside the container (PORT).
+containerPort: 3000
+
+service:
+  # ClusterIP, NodePort or LoadBalancer.
+  # Local minikube: NodePort, EC2 with minikube: NodePort, Amazon EKS: LoadBalancer.
+  # Use the values-*.yaml files next to this one instead of editing this line.
+  type: ClusterIP
+  port: 3000
+  # Fixed node port (30000-32767) for type NodePort. null = Kubernetes picks one.
+  nodePort: null
+  # Extra annotations for the Service, for example the AWS load balancer type on EKS.
+  annotations: {}
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 250m
+    memory: 128Mi
+
+# Keeps at least one pod running during voluntary disruptions (node drain).
+# Created only when replicaCount is 2 or more.
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# Overrides the generated resource name. Leave empty.
+fullnameOverride: ""

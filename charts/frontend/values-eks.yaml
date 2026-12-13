@@ -1,0 +1,7 @@
+# Amazon EKS (bonus path).
+# The EKS cloud controller creates a Network Load Balancer for this Service.
+service:
+  type: LoadBalancer
+  port: 80
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: "nlb"

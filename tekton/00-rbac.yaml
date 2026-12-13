@@ -1,0 +1,59 @@
+# Identity of the pipeline inside the cluster.
+# The pipeline deploys into the same cluster it runs in, so it needs no kubeconfig:
+# its pods get a token for this ServiceAccount and RBAC decides what they may do.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tasklist-pipeline
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+# Docker Hub credentials (created with "kubectl create secret docker-registry", never stored in git).
+secrets:
+  - name: dockerhub-creds
+---
+# Only what "helm upgrade --install" of the three charts needs, only in this namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tasklist-pipeline-deployer
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+rules:
+  # Secrets: Helm stores its release history in Secrets, and the mongodb chart
+  # creates and reads (lookup) the credentials Secret.
+  - apiGroups: [""]
+    resources: ["secrets", "services"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Read-only: "helm --wait" watches these to know when the rollout is done.
+  - apiGroups: [""]
+    resources: ["pods", "events", "endpoints"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tasklist-pipeline-deployer
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tasklist-pipeline-deployer
+subjects:
+  - kind: ServiceAccount
+    name: tasklist-pipeline

@@ -1,0 +1,32 @@
+# Default values for the TaskList MongoDB.
+# Every value is described in README.md and checked by values.schema.json.
+
+image:
+  # Official MongoDB image, used as published.
+  repository: mongo
+  tag: "7"
+  pullPolicy: IfNotPresent
+
+auth:
+  # Root user name (MONGO_INITDB_ROOT_USERNAME). Stored only in the Secret.
+  rootUser: root
+  # Root password (MONGO_INITDB_ROOT_PASSWORD).
+  # Leave it EMPTY: the chart generates a random password on the first install
+  # and reuses the existing Secret on every upgrade, so the password never changes.
+  # Never write a real password here: this file is committed in git.
+  rootPassword: ""
+
+service:
+  # Always ClusterIP: the database is internal.
+  port: 27017
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 768Mi
+
+# Overrides the generated resource name. Leave empty.
+fullnameOverride: ""

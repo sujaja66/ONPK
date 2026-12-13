@@ -1,0 +1,48 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: kaniko-build-push
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+spec:
+  description: >-
+    Builds an image from a Dockerfile and pushes it, without a Docker daemon.
+    A pod has no Docker daemon, so "docker build" cannot work here; kaniko builds
+    the image in user space instead.
+  params:
+    - name: image
+      type: string
+      description: Image name without tag, e.g. docker.io/sujaja/tasklist-backend
+    - name: tag
+      type: string
+      description: Image tag, a concrete version (never latest)
+    - name: context
+      type: string
+      description: Folder in the repository with the Dockerfile (backend or frontend)
+  workspaces:
+    - name: source
+      description: The cloned repository
+    - name: dockerconfig
+      description: Registry credentials, the dockerhub-creds Secret mounted as config.json
+      mountPath: /kaniko/.docker
+      readOnly: true
+  results:
+    - name: image-digest
+      description: Digest of the pushed image
+  steps:
+    - name: build-and-push
+      # Maintained fork of kaniko. The original GoogleContainerTools/kaniko was archived in June 2025.
+      image: docker.io/martizih/kaniko:v1.29.3
+      command: ["/kaniko/executor"]
+      args:
+        - --dockerfile=$(workspaces.source.path)/$(params.context)/Dockerfile
+        - --context=dir://$(workspaces.source.path)/$(params.context)
+        - --destination=$(params.image):$(params.tag)
+        - --digest-file=$(results.image-digest.path)
+      env:
+        # kaniko reads registry credentials from $DOCKER_CONFIG/config.json
+        - name: DOCKER_CONFIG
+          value: /kaniko/.docker
+      securityContext:
+        runAsUser: 0

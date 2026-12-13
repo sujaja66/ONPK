@@ -1,0 +1,50 @@
+# One run of the pipeline. It uses generateName, so every run gets a new name:
+# start it with "kubectl create -f tekton/run/pipelinerun.yaml" (create, not apply).
+# It lives in its own folder so that "kubectl apply -f tekton/" never picks it up.
+#
+# Before every run: raise "version" below (1.0.1 -> 1.0.2 -> ...).
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: tasklist-ci-cd-run-
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+spec:
+  pipelineRef:
+    name: tasklist-ci-cd
+  taskRunTemplate:
+    # All task pods run as this ServiceAccount (RBAC in 00-rbac.yaml).
+    serviceAccountName: tasklist-pipeline
+  timeouts:
+    pipeline: 30m
+  params:
+    - name: repo-url
+      # CHANGE: your own public GitHub repository
+      value: https://github.com/sujaja66/ONPK.git
+    - name: revision
+      value: main
+    - name: version
+      # CHANGE before every run
+      value: "1.0.1"
+    - name: image-registry
+      value: docker.io/sujaja
+    - name: frontend-values
+      value: values-minikube.yaml
+  workspaces:
+    # A fresh 1 GiB volume for every run, shared by all tasks.
+    # Needs a default StorageClass (minikube has one).
+    - name: source
+      volumeClaimTemplate:
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 1Gi
+    # The Docker Hub Secret, mounted for kaniko as config.json.
+    - name: dockerconfig
+      secret:
+        secretName: dockerhub-creds
+        items:
+          - key: .dockerconfigjson
+            path: config.json

@@ -1,0 +1,30 @@
+TaskList frontend {{ .Values.appVersion }} is deployed as "{{ include "frontend.fullname" . }}"
+in namespace "{{ .Release.Namespace }}" with {{ .Values.replicaCount }} replica(s).
+Requests to /api are forwarded to {{ .Values.backendUrl }}.
+
+How to open the application (Service type {{ .Values.service.type }}):
+{{- if eq .Values.service.type "NodePort" }}
+
+  Local minikube:
+    minikube service {{ include "frontend.fullname" . }} -n {{ .Release.Namespace }} --url
+
+  EC2 (or any machine where the node port is published):
+    http://<public-ip>:{{ .Values.service.nodePort | default "<node-port>" }}
+
+  Show the node port:
+    kubectl get svc {{ include "frontend.fullname" . }} -n {{ .Release.Namespace }} -o jsonpath='{.spec.ports[0].nodePort}'
+{{- else if eq .Values.service.type "LoadBalancer" }}
+
+  Wait until EXTERNAL-IP is filled in (2-3 minutes on AWS):
+    kubectl get svc {{ include "frontend.fullname" . }} -n {{ .Release.Namespace }} -w
+
+  Then open http://<EXTERNAL-IP>:{{ .Values.service.port }}
+  If it stays <pending>, run: kubectl describe svc {{ include "frontend.fullname" . }} -n {{ .Release.Namespace }}
+{{- else }}
+
+  The Service is only reachable inside the cluster. Forward a port:
+    kubectl port-forward svc/{{ include "frontend.fullname" . }} -n {{ .Release.Namespace }} {{ .Values.service.port }}:{{ .Values.service.port }}
+  Then open http://localhost:{{ .Values.service.port }}
+{{- end }}
+
+Check: the page footer must show frontend version {{ .Values.appVersion }}.

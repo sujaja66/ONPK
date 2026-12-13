@@ -1,0 +1,13 @@
+apiVersion: v2
+name: backend
+description: TaskList REST API (Node.js + Express). Stores the tasks in MongoDB. Reachable only inside the cluster.
+type: application
+# Version of the chart itself (semver). Raise it when you change the templates.
+version: 1.0.0
+# Default version of the application. values.yaml overrides it.
+appVersion: "1.0.0"
+keywords:
+  - tasklist
+  - backend
+maintainers:
+  - name: sujaja

@@ -1,0 +1,45 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: git-clone
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+spec:
+  description: Clones one revision of a public Git repository into the workspace and returns the short commit SHA.
+  params:
+    - name: url
+      type: string
+      description: HTTPS URL of the Git repository
+    - name: revision
+      type: string
+      description: Branch, tag or commit to check out
+      default: main
+  workspaces:
+    - name: output
+      description: The repository is cloned here
+  results:
+    - name: commit
+      description: Short SHA of the checked out commit
+  steps:
+    - name: clone
+      image: docker.io/alpine/git:2.56.1
+      workingDir: $(workspaces.output.path)
+      # Parameters go in through environment variables, not straight into the
+      # script text, so a strange branch name cannot inject shell commands.
+      env:
+        - name: REPO_URL
+          value: $(params.url)
+        - name: REVISION
+          value: $(params.revision)
+      script: |
+        #!/bin/sh
+        set -eu
+        git config --global --add safe.directory "$(pwd)"
+        git init -q .
+        git remote add origin "$REPO_URL"
+        git fetch -q --depth 1 origin "$REVISION"
+        git checkout -q FETCH_HEAD
+        COMMIT="$(git rev-parse --short HEAD)"
+        echo "Cloned $REPO_URL at $REVISION, commit $COMMIT"
+        printf '%s' "$COMMIT" > "$(results.commit.path)"

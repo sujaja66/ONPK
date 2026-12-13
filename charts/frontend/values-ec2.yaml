@@ -1,0 +1,6 @@
+# minikube on the AWS EC2 instance.
+# The fixed node port 30080 is published by "minikube start --ports=30080:30080"
+# and opened for your IP in the Terraform Security Group.
+service:
+  type: NodePort
+  nodePort: 30080

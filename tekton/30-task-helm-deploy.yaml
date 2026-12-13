@@ -1,0 +1,73 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: helm-deploy
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+spec:
+  description: >-
+    Deploys the three TaskList charts with "helm upgrade --install" into the namespace
+    the pipeline runs in. Access comes from the ServiceAccount and RBAC, not a kubeconfig.
+  params:
+    - name: version
+      type: string
+      description: Version to deploy, used as image tag and as APP_VERSION
+    - name: backend-image
+      type: string
+      description: Backend image without tag
+    - name: frontend-image
+      type: string
+      description: Frontend image without tag
+    - name: frontend-values
+      type: string
+      description: Environment file in charts/frontend (values-minikube.yaml, values-ec2.yaml, values-eks.yaml)
+      default: values-minikube.yaml
+  workspaces:
+    - name: source
+      description: The cloned repository with the charts folder
+  steps:
+    - name: deploy
+      image: docker.io/alpine/helm:4.3.3
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: VERSION
+          value: $(params.version)
+        - name: BACKEND_IMAGE
+          value: $(params.backend-image)
+        - name: FRONTEND_IMAGE
+          value: $(params.frontend-image)
+        - name: FRONTEND_VALUES
+          value: $(params.frontend-values)
+        - name: NAMESPACE
+          value: $(context.taskRun.namespace)
+      # No "set -x": nothing secret may end up in the logs.
+      script: |
+        #!/bin/sh
+        set -eu
+        echo "Deploying TaskList $VERSION into namespace $NAMESPACE"
+
+        # 1) Database. The chart keeps the existing password on upgrade.
+        helm upgrade --install tasklist-mongodb charts/mongodb \
+          --namespace "$NAMESPACE" --wait --timeout 5m
+
+        # 2) Backend: the same value goes to the image tag and to APP_VERSION,
+        #    so the page footer proves which build is running.
+        helm upgrade --install tasklist-backend charts/backend \
+          --namespace "$NAMESPACE" \
+          --set-string image.repository="$BACKEND_IMAGE" \
+          --set-string image.tag="$VERSION" \
+          --set-string appVersion="$VERSION" \
+          --wait --timeout 5m
+
+        # 3) Frontend, with the Service type of the target environment.
+        helm upgrade --install tasklist-frontend charts/frontend \
+          --namespace "$NAMESPACE" \
+          -f "charts/frontend/$FRONTEND_VALUES" \
+          --set-string image.repository="$FRONTEND_IMAGE" \
+          --set-string image.tag="$VERSION" \
+          --set-string appVersion="$VERSION" \
+          --wait --timeout 5m
+
+        helm list --namespace "$NAMESPACE"
+        echo "Done. Refresh the page: the footer must show version $VERSION."

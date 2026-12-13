@@ -1,0 +1,12 @@
+apiVersion: v2
+name: mongodb
+description: MongoDB 7 for TaskList (official mongo image, emptyDir storage). Creates its own credentials Secret.
+type: application
+# Version of the chart itself (semver). Raise it when you change the templates.
+version: 1.0.0
+appVersion: "7"
+keywords:
+  - tasklist
+  - mongodb
+maintainers:
+  - name: sujaja

@@ -1,0 +1,100 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: tasklist-ci-cd
+  labels:
+    app.kubernetes.io/part-of: tasklist
+    app.kubernetes.io/component: ci-cd
+spec:
+  description: >-
+    CI: clone the repository, build and push the backend and frontend images (in parallel).
+    CD: deploy all three Helm charts with the new version.
+  params:
+    - name: repo-url
+      type: string
+      description: HTTPS URL of your GitHub repository
+    - name: revision
+      type: string
+      description: Branch, tag or commit to build
+      default: main
+    - name: version
+      type: string
+      description: Semantic version of this build, e.g. 1.0.1. Image tag and APP_VERSION.
+    - name: image-registry
+      type: string
+      description: Registry and Docker Hub user
+      default: docker.io/sujaja
+    - name: frontend-values
+      type: string
+      description: Environment file in charts/frontend
+      default: values-minikube.yaml
+  workspaces:
+    - name: source
+      description: Shared between the tasks, holds the cloned repository
+    - name: dockerconfig
+      description: Docker Hub credentials Secret
+  tasks:
+    # ---------- CI ----------
+    - name: fetch-source
+      taskRef:
+        name: git-clone
+      params:
+        - name: url
+          value: $(params.repo-url)
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: output
+          workspace: source
+
+    - name: build-backend
+      runAfter: ["fetch-source"]
+      taskRef:
+        name: kaniko-build-push
+      params:
+        - name: image
+          value: $(params.image-registry)/tasklist-backend
+        - name: tag
+          value: $(params.version)
+        - name: context
+          value: backend
+      workspaces:
+        - name: source
+          workspace: source
+        - name: dockerconfig
+          workspace: dockerconfig
+
+    - name: build-frontend
+      runAfter: ["fetch-source"]
+      taskRef:
+        name: kaniko-build-push
+      params:
+        - name: image
+          value: $(params.image-registry)/tasklist-frontend
+        - name: tag
+          value: $(params.version)
+        - name: context
+          value: frontend
+      workspaces:
+        - name: source
+          workspace: source
+        - name: dockerconfig
+          workspace: dockerconfig
+
+    # ---------- CD ----------
+    - name: deploy
+      runAfter: ["build-backend", "build-frontend"]
+      taskRef:
+        name: helm-deploy
+      params:
+        - name: version
+          value: $(params.version)
+        - name: backend-image
+          value: $(params.image-registry)/tasklist-backend
+        - name: frontend-image
+          value: $(params.image-registry)/tasklist-frontend
+        - name: frontend-values
+          value: $(params.frontend-values)
+      workspaces:
+        - name: source
+          workspace: source

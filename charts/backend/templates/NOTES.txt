@@ -1,0 +1,17 @@
+TaskList backend {{ .Values.appVersion }} is deployed as "{{ include "backend.fullname" . }}"
+in namespace "{{ .Release.Namespace }}" with {{ .Values.replicaCount }} replica(s).
+
+Inside the cluster it is reachable at:
+  http://{{ include "backend.fullname" . }}:{{ .Values.service.port }}
+Use exactly this as backendUrl in the frontend chart.
+
+MONGO_URL is read from Secret "{{ .Values.mongo.existingSecret }}", key "{{ .Values.mongo.secretKey }}".
+The mongodb chart creates that Secret: install it first.
+
+Check the API (from your computer):
+  kubectl port-forward svc/{{ include "backend.fullname" . }} -n {{ .Release.Namespace }} 8080:{{ .Values.service.port }}
+  curl http://localhost:8080/api/info
+Expected: "version":"{{ .Values.appVersion }}" and "databaseConnected":true
+
+Scale and watch the instance name change in the footer:
+  helm upgrade {{ .Release.Name }} <chart-path> -n {{ .Release.Namespace }} --reuse-values --set replicaCount=3

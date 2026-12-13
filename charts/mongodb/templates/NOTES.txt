@@ -1,0 +1,16 @@
+MongoDB {{ .Values.image.tag }} is deployed as "{{ include "mongodb.fullname" . }}" in namespace "{{ .Release.Namespace }}".
+
+Inside the cluster: {{ include "mongodb.fullname" . }}:{{ .Values.service.port }} (Service type ClusterIP)
+
+Credentials are in Secret "{{ include "mongodb.fullname" . }}" with the keys:
+  username, password, mongo-url (the full MONGO_URL for the backend)
+{{- if .Values.auth.rootPassword }}
+The password was given as a value (auth.rootPassword).
+{{- else }}
+The password was generated on the first install and is reused on every upgrade.
+{{- end }}
+
+Show the password (only when you really need it):
+  kubectl get secret {{ include "mongodb.fullname" . }} -n {{ .Release.Namespace }} -o jsonpath='{.data.password}' | base64 -d
+
+Storage is emptyDir: all tasks are lost when the MongoDB pod restarts. This is intended by the assignment.

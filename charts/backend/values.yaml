@@ -1,0 +1,54 @@
+# Default values for the TaskList backend (REST API).
+# Every value is described in README.md and checked by values.schema.json.
+
+# Number of backend pods. 2 or more for high availability.
+# Raise it and watch the instance name change in the page footer.
+replicaCount: 2
+
+image:
+  # Docker Hub repository of the backend image.
+  repository: sujaja/tasklist-backend
+  # Image tag. Always a concrete version, never "latest".
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+# Version returned by /api/info and shown in the footer (APP_VERSION). Keep it equal to image.tag.
+appVersion: "1.0.0"
+
+# Port the application listens on inside the container (PORT).
+containerPort: 8080
+
+mongo:
+  # Database name (MONGO_DB).
+  database: todos
+  # Secret that holds the connection string (MONGO_URL). The mongodb chart creates it.
+  # The connection string contains the password, so it is never a plain value here.
+  existingSecret: tasklist-mongodb
+  # Key inside that Secret.
+  secretKey: mongo-url
+
+service:
+  # The backend is internal: the Service type is always ClusterIP.
+  port: 8080
+
+probes:
+  # The application has /healthz. Change readinessPath if the customer confirms /readyz.
+  livenessPath: /healthz
+  readinessPath: /healthz
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+# Keeps at least one pod running during voluntary disruptions (node drain).
+# Created only when replicaCount is 2 or more.
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# Overrides the generated resource name. Leave empty.
+fullnameOverride: ""

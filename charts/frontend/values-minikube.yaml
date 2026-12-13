@@ -1,0 +1,4 @@
+# Local minikube on your computer.
+# Open the app with: minikube service tasklist-frontend --url
+service:
+  type: NodePort
