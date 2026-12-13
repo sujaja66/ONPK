@@ -21,5 +21,5 @@ spec:
     image:
       repository: docker.io/sujaja/tasklist-backend
       # Written by the tasklist-gitops pipeline (task update-gitops). Do not edit by hand.
-      tag: "1.0.1"
-    appVersion: "1.0.1"
+      tag: "1.0.2"
+    appVersion: "1.0.2"
