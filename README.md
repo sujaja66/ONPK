@@ -33,8 +33,12 @@ server side, so the backend address is configuration (`BACKEND_URL`), not code.
 ```
 backend/, frontend/   application source (unchanged) + Dockerfile + .dockerignore + package-lock.json
 charts/               Helm charts: frontend, backend, mongodb (+ values-*.yaml per environment)
-tekton/               CI/CD pipeline: RBAC, Tasks, Pipeline; tekton/run/ = one pipeline run
+tekton/               CI/CD pipelines: RBAC, Tasks, Pipelines; tekton/run/ = pipeline runs
+tekton/triggers/      bonus: a pushed Git tag v* starts the GitOps pipeline (webhook)
+gitops/               bonus: Flux manifests; the cluster follows what is in this folder
 terraform/            AWS infrastructure: VPC, Security Group, EC2 with minikube
+terraform/state-bucket/  bonus: separate project that creates the S3 bucket for the state
+docs/screenshots/     screenshots used in this README
 ```
 
 ## Requirements
@@ -119,6 +123,8 @@ Each environment is one small file:
 | MongoDB user + password | Secret `tasklist-mongodb`, created by the mongodb chart | values.yaml in git, ConfigMap, logs |
 | `MONGO_URL` | same Secret, key `mongo-url`; backend reads it with `secretKeyRef` | ConfigMap, values in git |
 | Docker Hub token | Secret `dockerhub-creds` created with `kubectl` | pipeline definitions, git |
+| GitHub webhook secret (bonus) | Secret `github-webhook-secret` + the webhook settings on GitHub | git, logs |
+| Deploy key for the GitOps commit (bonus) | Secret `github-deploy-key`; only its public half is on GitHub | git, the workstation (deleted after setup) |
 
 The MongoDB password is generated on the first install. On every upgrade the chart reads
 the existing Secret (`lookup`) and keeps the password. Without this, each `helm upgrade`
@@ -319,12 +325,153 @@ instance was created before the charts were pushed to GitHub, so its setup ended
 `terraform apply -replace=aws_instance.minikube`, which creates a fresh instance that
 runs the setup again.
 
+## 5. Bonus: release by Git tag, GitOps with Flux
+
+The required Helm pipeline (section 3) stays as it is. Next to it there is a second
+pipeline, `tasklist-gitops`, that covers three CI/CD bonuses together:
+
+```
+git tag v1.0.2 && git push origin v1.0.2
+        │  GitHub webhook (push event, HMAC-signed)
+        ▼
+smee.io ──► smee client ──► EventListener ──► PipelineRun tasklist-gitops
+                                                │
+   version ──► fetch-source ──► build-backend  ─┤ images :1.0.2 pushed to Docker Hub
+   (v1.0.2 → 1.0.2)  (the tag) └► build-frontend ┘
+                                                ▼
+                               update-gitops: commit "Release 1.0.2" to gitops/apps/*.yaml
+                                                │  git push to main
+                                                ▼
+                               Flux (polls every minute) ──► helm upgrade in namespace tasklist
+```
+
+| Bonus | How |
+|---|---|
+| Pipeline starts on a push | Tekton Triggers: `tekton/triggers/`. The `github` interceptor checks the webhook signature, a `cel` filter lets through only new tags `v*` from this repository |
+| Semver from a Git tag | task `semver-from-tag` turns `refs/tags/v1.2.3` into `1.2.3` and fails the run if the tag is not semver. No version is edited by hand any more |
+| GitOps | Flux deploys `gitops/apps/` (three `HelmRelease`s using the same charts). The pipeline never touches the cluster for the deploy: it commits the new version to git, and git is the single source of truth |
+
+**Why the pipeline cannot trigger itself:** the GitOps commit is a push to `main`, which
+also sends a webhook. The filter accepts only tags, so that event is dropped. Verified:
+the smee log shows two deliveries (`POST … 202` twice), but only one PipelineRun exists.
+
+**Why smee.io:** minikube is not reachable from the internet, so GitHub cannot call the
+EventListener directly. smee.io is the webhook proxy GitHub itself recommends for local
+development. It only relays the event; the EventListener still verifies the signature,
+so an event forged through the public smee channel is rejected. In a real cluster the
+EventListener would be exposed through an Ingress instead.
+
+**Why a separate namespace:** Flux owns the releases in namespace `tasklist`; the Helm
+pipeline owns the ones in `default`. Two tools managing the same release would fight
+over it.
+
+### Setup (once per cluster)
+
+```bash
+# Tekton Triggers and Flux
+kubectl apply -f https://infra.tekton.dev/tekton-releases/triggers/previous/v0.37.5/release.yaml
+kubectl apply -f https://infra.tekton.dev/tekton-releases/triggers/previous/v0.37.5/interceptors.yaml
+kubectl apply -f https://github.com/fluxcd/flux2/releases/download/v2.10.2/install.yaml
+
+# Deploy key with write access, for the GitOps commit
+ssh-keygen -t ed25519 -N '' -f deploykey
+gh repo deploy-key add deploykey.pub --allow-write --title "tasklist-gitops pipeline"
+gh api meta -q '.ssh_keys[]' | sed 's/^/github.com /' > known_hosts     # pinned host keys
+kubectl create secret generic github-deploy-key \
+  --from-file=id_ed25519=deploykey --from-file=known_hosts
+rm deploykey
+
+# Webhook: a random secret, the same value in the cluster and on GitHub
+SECRET=$(openssl rand -hex 32)
+kubectl create secret generic github-webhook-secret --from-literal=secretToken="$SECRET"
+SMEE_URL=$(curl -s -o /dev/null -w '%{redirect_url}' https://smee.io/new)
+gh api repos/sujaja66/ONPK/hooks -f name=web -F active=true -f 'events[]=push' \
+  -f config[url]="$SMEE_URL" -f config[content_type]=json -f config[secret]="$SECRET"
+
+kubectl apply -f tekton/ -f tekton/triggers/
+kubectl apply -f gitops/flux-system/        # from now on Flux follows gitops/apps
+```
+
+### Release
+
+```bash
+SMEE_URL=https://smee.io/<channel> ./tekton/triggers/forward-webhooks.sh   # keep it running
+git tag -a v1.0.3 -m "Release 1.0.3" && git push origin v1.0.3
+```
+
+Without the webhook the same pipeline runs by hand: set `git-ref` in
+`tekton/run/pipelinerun-gitops.yaml` and `kubectl create -f` it.
+
+### Verification (tag `v1.0.2`)
+
+```console
+$ kubectl run vcheck -n tasklist --rm -i --restart=Never --image=curlimages/curl -- \
+    curl -s http://tasklist-frontend:3000/api/info              # before
+{"version":"1.0.1","instance":"tasklist-backend-7dcbc78989-b5f6z","databaseConnected":true}
+
+$ git push origin v1.0.2
+$ kubectl get taskruns -l tekton.dev/pipelineRun=tasklist-gitops-run-pb6mf  # started by the webhook
+NAME                                       SUCCEEDED   REASON
+tasklist-gitops-run-pb6mf-version          True        Succeeded
+tasklist-gitops-run-pb6mf-fetch-source     True        Succeeded
+tasklist-gitops-run-pb6mf-build-backend    True        Succeeded
+tasklist-gitops-run-pb6mf-build-frontend   True        Succeeded
+tasklist-gitops-run-pb6mf-update-gitops    True        Succeeded
+
+$ git log --oneline -1 origin/main                                # the pipeline's commit
+deebd34 Release 1.0.2 (tasklist-gitops pipeline)
+
+$ kubectl get helmrelease -n tasklist                             # Flux applied it
+tasklist-backend    True   Helm upgrade succeeded for release tasklist/tasklist-backend.v3 …
+tasklist-frontend   True   Helm upgrade succeeded for release tasklist/tasklist-frontend.v3 …
+
+$ kubectl run vcheck … curl -s http://tasklist-frontend:3000/api/info   # after
+{"version":"1.0.2","instance":"tasklist-backend-7964894865-7jhn6","databaseConnected":true}
+```
+
+From `git push` of the tag to the new version answering: about 2 minutes, without a
+single manual step.
+
+## 6. Bonus: Terraform state in S3
+
+The state no longer lives in a local `terraform.tfstate`. `terraform/backend.tf`:
+
+```hcl
+terraform {
+  backend "s3" {
+    bucket       = "onpk-tfstate-37a32beeee22c911099922aa5d"
+    key          = "onpk/terraform.tfstate"
+    region       = "eu-central-1"
+    encrypt      = true
+    use_lockfile = true   # Terraform 1.10+: locking with a .tflock object, no DynamoDB
+  }
+}
+```
+
+The bucket is created by a separate small project, `terraform/state-bucket/`. The main
+project cannot create the bucket its own state is stored in: the state would have to exist
+before the bucket does. The bucket is versioned (a broken state can be restored),
+encrypted, blocks all public access and expires old state versions after 30 days. It
+deliberately survives `terraform destroy` of the main project.
+
+```bash
+cd terraform/state-bucket && terraform init && terraform apply   # once
+cd .. && terraform init -migrate-state                            # moves an existing local state
+```
+
+Locking: while one `terraform apply` runs, a second one fails with
+`Error acquiring the state lock` instead of changing the same resources at once.
+
 ## Bonus points done
 
 - [x] semver image tags, non-root container, `.dockerignore`
 - [x] `values.schema.json`, resource requests/limits, liveness/readiness probes
 - [x] Terraform `user_data`: instance ready with no manual step
-- [ ] pipeline started automatically by a Git push
-- [ ] GitOps (Flux / Argo CD)
-- [ ] Terraform state in S3 with locking
-- [ ] Amazon EKS
+- [x] pipeline started automatically by a Git push (section 5)
+- [x] semantic version created from the Git tag (section 5)
+- [x] GitOps with Flux (section 5)
+- [x] Terraform state in S3 with locking (section 6)
+- [ ] Terraform modules with dev/prod environments
+- [ ] Amazon ECR instead of Docker Hub
+- [ ] Amazon EKS: skipped on purpose; EKS, a NAT Gateway and a load balancer cost far more
+      than one EC2 instance, and the basic path is what the assignment requires
